@@ -1,0 +1,209 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 1.0.0 or v1.0.0)"
+        required: true
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, Sign, Notarize & Release
+    runs-on: macos-26
+
+    env:
+      DEVELOPER_ID_APPLICATION_CERTIFICATE: ${{ secrets.DEVELOPER_ID_APPLICATION_CERTIFICATE || vars.DEVELOPER_ID_APPLICATION_CERTIFICATE }}
+      DEVELOPER_ID_APPLICATION_PASSWORD: ${{ secrets.DEVELOPER_ID_APPLICATION_PASSWORD || vars.DEVELOPER_ID_APPLICATION_PASSWORD }}
+      KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD || vars.KEYCHAIN_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID || vars.APPLE_TEAM_ID }}
+      APPLE_ID: ${{ secrets.APPLE_ID || vars.APPLE_ID }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD || vars.APPLE_APP_SPECIFIC_PASSWORD }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW_VERSION="${{ inputs.version }}"
+          else
+            RAW_VERSION="${GITHUB_REF_NAME}"
+          fi
+          CLEAN_VERSION="${RAW_VERSION#v}"
+          if [[ ! "$CLEAN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid version: $RAW_VERSION" >&2
+            exit 1
+          fi
+          echo "version=${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify signing secrets
+        run: |
+          for name in \
+            DEVELOPER_ID_APPLICATION_CERTIFICATE \
+            DEVELOPER_ID_APPLICATION_PASSWORD \
+            KEYCHAIN_PASSWORD \
+            APPLE_TEAM_ID \
+            APPLE_ID \
+            APPLE_APP_SPECIFIC_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "Missing required secret/variable: $name" >&2
+              exit 1
+            fi
+          done
+
+      - name: Verify toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Cache CTranscribe.xcframework
+        id: transcribe-cache
+        uses: actions/cache@v4
+        with:
+          path: Vendor/CTranscribe.xcframework
+          key: ctranscribe-macos-arm64-${{ hashFiles('scripts/build-transcribe.sh') }}
+
+      - name: Build CTranscribe.xcframework
+        if: steps.transcribe-cache.outputs.cache-hit != 'true'
+        run: |
+          brew list cmake >/dev/null 2>&1 || brew install cmake
+          brew list ninja >/dev/null 2>&1 || brew install ninja
+          ./scripts/build-transcribe.sh
+
+      - name: Run tests
+        run: swift test
+
+      - name: Import Developer ID certificate
+        id: cert
+        run: |
+          KEYCHAIN_PATH="${RUNNER_TEMP}/release.keychain-db"
+          CERT_PATH="${RUNNER_TEMP}/developer_id.p12"
+
+          printf '%s' "$DEVELOPER_ID_APPLICATION_CERTIFICATE" | base64 --decode > "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          security import "$CERT_PATH" -k "$KEYCHAIN_PATH" \
+            -P "$DEVELOPER_ID_APPLICATION_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
+            -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" \
+            | awk -F'"' '/Developer ID Application/ { print $2; exit }')"
+          if [[ -z "$IDENTITY" ]]; then
+            echo "Could not find a Developer ID Application signing identity in the imported certificate." >&2
+            exit 1
+          fi
+          echo "identity=${IDENTITY}" >> "$GITHUB_OUTPUT"
+          echo "keychain=${KEYCHAIN_PATH}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & sign VTT.app
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build_number }}
+          SIGN_IDENTITY: ${{ steps.cert.outputs.identity }}
+        run: |
+          ./scripts/build-app.sh release
+          codesign --verify --deep --strict --verbose=2 dist/VTT.app
+
+      - name: Notarize & staple VTT.app
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          APP_ZIP="dist/VTT-${VERSION}-arm64.zip"
+          ditto -c -k --keepParent dist/VTT.app "$APP_ZIP"
+
+          xcrun notarytool submit "$APP_ZIP" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+
+          xcrun stapler staple dist/VTT.app
+          xcrun stapler validate dist/VTT.app
+          spctl --assess --type exec --verbose=2 dist/VTT.app
+
+          # Repackage the stapled app into the release ZIP
+          rm -f "$APP_ZIP"
+          ditto -c -k --keepParent dist/VTT.app "$APP_ZIP"
+
+      - name: Package, notarize & staple DMG
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          DMG_STAGING="${RUNNER_TEMP}/dmg-root"
+          DMG_PATH="dist/VTT-${VERSION}-arm64.dmg"
+
+          rm -rf "$DMG_STAGING" "$DMG_PATH"
+          mkdir -p "$DMG_STAGING"
+          cp -R dist/VTT.app "$DMG_STAGING/"
+          ln -s /Applications "$DMG_STAGING/Applications"
+
+          hdiutil create -volname "VTT" -srcfolder "$DMG_STAGING" \
+            -ov -format UDZO "$DMG_PATH"
+
+          codesign --force --sign "${{ steps.cert.outputs.identity }}" --timestamp "$DMG_PATH"
+
+          xcrun notarytool submit "$DMG_PATH" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+
+          xcrun stapler staple "$DMG_PATH"
+          xcrun stapler validate "$DMG_PATH"
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          shasum -a 256 "VTT-${{ steps.version.outputs.version }}-arm64.dmg" \
+            "VTT-${{ steps.version.outputs.version }}-arm64.zip" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          VERSION="${{ steps.version.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist/VTT-${VERSION}-arm64.dmg" \
+              "dist/VTT-${VERSION}-arm64.zip" \
+              "dist/SHA256SUMS.txt" --clobber
+          else
+            gh release create "$TAG" \
+              "dist/VTT-${VERSION}-arm64.dmg" \
+              "dist/VTT-${VERSION}-arm64.zip" \
+              "dist/SHA256SUMS.txt" \
+              --title "VTT ${TAG}" \
+              --target "${{ github.sha }}" \
+              --generate-notes
+          fi
+
+      - name: Clean up signing keychain
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/developer_id.p12"
+          if [[ -f "${RUNNER_TEMP}/release.keychain-db" ]]; then
+            security delete-keychain "${RUNNER_TEMP}/release.keychain-db" || true
+          fi
