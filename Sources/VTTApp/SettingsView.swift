@@ -71,10 +71,11 @@ final class SettingsNavigation: NSObject, NSToolbarDelegate {
 struct SettingsView: View {
     let controller: AppController
     let navigation: SettingsNavigation
+    let updater: AppUpdater
 
     var body: some View {
         switch navigation.section {
-        case .general: GeneralSettings(controller: controller)
+        case .general: GeneralSettings(controller: controller, updater: updater)
         case .models: ModelSettings(controller: controller)
         case .audio: AudioSettings(controller: controller)
         case .sound: SoundSettings(controller: controller)
@@ -99,6 +100,7 @@ struct SettingsScroll<Content: View>: View {
 
 private struct GeneralSettings: View {
     @Bindable var controller: AppController
+    @Bindable var updater: AppUpdater
 
     var body: some View {
         SettingsScroll {
@@ -127,6 +129,16 @@ private struct GeneralSettings: View {
             }
             PreferenceGroup(title: "Permissions") {
                 PermissionRows(controller: controller)
+            }
+            PreferenceGroup(title: "Updates") {
+                PreferenceToggle(title: "Check for updates automatically",
+                                 isOn: $updater.automaticallyChecksForUpdates)
+                    .disabled(!updater.isConfigured)
+                Divider()
+                PreferenceRow(title: updater.currentVersionLabel) {
+                    Button("Check for Updates…", action: updater.checkForUpdates)
+                        .disabled(!updater.canCheckForUpdates)
+                }
             }
             if controller.permissions.accessibilityGranted && !controller.hotkeyActive {
                 HStack {

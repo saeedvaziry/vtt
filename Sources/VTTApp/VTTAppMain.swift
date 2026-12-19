@@ -5,9 +5,10 @@ import VTTCore
 
 @main
 @MainActor
-final class VTTApp: NSObject, NSApplicationDelegate {
+final class VTTApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let controller = AppController(bundle: .main)
     private let preferences = SettingsNavigation()
+    private lazy var updater = AppUpdater(bundle: .main)
     private lazy var hud = HUDPanel(controller: controller)
     private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let popover = NSPopover()
@@ -27,6 +28,7 @@ final class VTTApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        _ = updater
         controller.bootstrap()
         installCommands()
         item.button?.target = self
@@ -133,6 +135,17 @@ final class VTTApp: NSObject, NSApplicationDelegate {
         escapeMonitors = [global, local].compactMap { $0 }
     }
 
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(checkForUpdates) {
+            return updater.canCheckForUpdates
+        }
+        return true
+    }
+
+    @objc private func checkForUpdates() {
+        updater.checkForUpdates()
+    }
+
     @objc private func openSettings() {
         showSettings(preferences.section)
     }
@@ -140,7 +153,7 @@ final class VTTApp: NSObject, NSApplicationDelegate {
     private func showSettings(_ section: SettingsSection) {
         preferences.section = section
         if settingsWindow == nil {
-            settingsWindow = AppWindows.settings(controller: controller, navigation: preferences)
+            settingsWindow = AppWindows.settings(controller: controller, navigation: preferences, updater: updater)
             settingsWindow?.setFrameAutosaveName("VTT Settings")
         }
         bringForward(settingsWindow)
@@ -169,6 +182,7 @@ final class VTTApp: NSObject, NSApplicationDelegate {
             return child
         }
         let app = submenu("VTT")
+        app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "").target = self
         app.addItem(withTitle: "Settings…", action: #selector(openSettings), keyEquivalent: ",").target = self
         app.addItem(.separator())
         app.addItem(withTitle: "Quit VTT", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

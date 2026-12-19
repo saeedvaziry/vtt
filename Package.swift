@@ -11,6 +11,9 @@ let package = Package(
         .library(name: "VTTCore", targets: ["VTTCore"]),
         .executable(name: "VTT", targets: ["VTTApp"]),
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.11.0"),
+    ],
     targets: [
         .binaryTarget(
             name: "CTranscribe",
@@ -43,7 +46,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "VTTApp",
-            dependencies: ["VTTCore"],
+            dependencies: [
+                "VTTCore",
+                .product(name: "Sparkle", package: "Sparkle"),
+            ],
             exclude: [
                 "Resources/AppIcon.icns",
             ],

@@ -30,6 +30,7 @@ jobs:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID || vars.APPLE_TEAM_ID }}
       APPLE_ID: ${{ secrets.APPLE_ID || vars.APPLE_ID }}
       APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD || vars.APPLE_APP_SPECIFIC_PASSWORD }}
+      SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
 
     steps:
       - name: Checkout
@@ -60,7 +61,8 @@ jobs:
             KEYCHAIN_PASSWORD \
             APPLE_TEAM_ID \
             APPLE_ID \
-            APPLE_APP_SPECIFIC_PASSWORD; do
+            APPLE_APP_SPECIFIC_PASSWORD \
+            SPARKLE_PRIVATE_ED_KEY; do
             if [[ -z "${!name:-}" ]]; then
               echo "Missing required secret/variable: $name" >&2
               exit 1
@@ -172,6 +174,26 @@ jobs:
           xcrun stapler staple "$DMG_PATH"
           xcrun stapler validate "$DMG_PATH"
 
+      - name: Generate Sparkle appcast
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          VERSION="${{ steps.version.outputs.version }}"
+          GENERATE_APPCAST=".build/artifacts/sparkle/Sparkle/bin/generate_appcast"
+          if [[ ! -x "$GENERATE_APPCAST" ]]; then
+            echo "Missing Sparkle generate_appcast at ${GENERATE_APPCAST}" >&2
+            exit 1
+          fi
+          APPCAST_DIR="${RUNNER_TEMP}/appcast-staging"
+          rm -rf "$APPCAST_DIR"
+          mkdir -p "$APPCAST_DIR"
+          cp "dist/VTT-${VERSION}-arm64.zip" "$APPCAST_DIR/"
+          printf '%s' "$SPARKLE_PRIVATE_ED_KEY" | "$GENERATE_APPCAST" \
+            --ed-key-file - \
+            --download-url-prefix "https://github.com/saeedvaziry/vtt/releases/download/${TAG}/" \
+            -o dist/appcast.xml \
+            "$APPCAST_DIR"
+          rm -rf "$APPCAST_DIR"
+
       - name: Generate checksums
         run: |
           cd dist
@@ -189,11 +211,13 @@ jobs:
             gh release upload "$TAG" \
               "dist/VTT-${VERSION}-arm64.dmg" \
               "dist/VTT-${VERSION}-arm64.zip" \
+              "dist/appcast.xml" \
               "dist/SHA256SUMS.txt" --clobber
           else
             gh release create "$TAG" \
               "dist/VTT-${VERSION}-arm64.dmg" \
               "dist/VTT-${VERSION}-arm64.zip" \
+              "dist/appcast.xml" \
               "dist/SHA256SUMS.txt" \
               --title "VTT ${TAG}" \
               --target "${{ github.sha }}" \

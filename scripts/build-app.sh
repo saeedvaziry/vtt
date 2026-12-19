@@ -11,6 +11,8 @@ APP_VERSION="${APP_VERSION#v}"
 BUILD_NUMBER="${BUILD_NUMBER:-1}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 ENTITLEMENTS_PATH="${ENTITLEMENTS_PATH:-${PROJECT_ROOT}/packaging/entitlements.plist}"
+SPARKLE_FEED_URL="${SPARKLE_FEED_URL:-https://github.com/saeedvaziry/vtt/releases/latest/download/appcast.xml}"
+SPARKLE_PUBLIC_ED_KEY="${SPARKLE_PUBLIC_ED_KEY:-uzBAhF/3EOI+5moz4X2kNU1g5teSW3OuvTbheoVzER4=}"
 
 echo "=== Building ${APP_NAME} v${APP_VERSION} (${BUILD_NUMBER}, ${CONFIGURATION}) ==="
 swift build -c "$CONFIGURATION" --package-path "$PROJECT_ROOT"
@@ -18,6 +20,12 @@ swift build -c "$CONFIGURATION" --package-path "$PROJECT_ROOT"
 BIN_DIR="$(swift build -c "$CONFIGURATION" --package-path "$PROJECT_ROOT" --show-bin-path)"
 EXECUTABLE="${BIN_DIR}/${APP_NAME}"
 FRAMEWORK_SRC="${PROJECT_ROOT}/Vendor/CTranscribe.xcframework/macos-arm64/CTranscribe.framework"
+SPARKLE_SRC="${PROJECT_ROOT}/.build/artifacts/sparkle/Sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+
+if [[ ! -d "$SPARKLE_SRC" ]]; then
+    echo "Missing Sparkle.framework at ${SPARKLE_SRC}" >&2
+    exit 1
+fi
 
 rm -rf "$APP_BUNDLE"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Frameworks" "${APP_BUNDLE}/Contents/Resources"
@@ -25,8 +33,9 @@ mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Frameworks" "${A
 cp "$EXECUTABLE" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 chmod +x "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 
-# Embed CTranscribe.framework (Metal shaders embedded inside)
+# Embed CTranscribe.framework (Metal shaders embedded inside) and Sparkle.framework
 cp -R "$FRAMEWORK_SRC" "${APP_BUNDLE}/Contents/Frameworks/CTranscribe.framework"
+cp -R "$SPARKLE_SRC" "${APP_BUNDLE}/Contents/Frameworks/Sparkle.framework"
 
 # Copy the resource directories directly, without duplicating the SwiftPM bundle.
 for resource in Sounds Icons; do
@@ -74,20 +83,42 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>VTT captures audio from your microphone while you hold the dictation hotkey to transcribe speech locally on your Mac.</string>
+    <key>SUFeedURL</key>
+    <string>${SPARKLE_FEED_URL}</string>
+    <key>SUPublicEDKey</key>
+    <string>${SPARKLE_PUBLIC_ED_KEY}</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUScheduledCheckInterval</key>
+    <integer>86400</integer>
 </dict>
 </plist>
 EOF
 
-# Sign inside-out: framework first, then app bundle.
+# Sign inside-out: nested frameworks/helpers first, then app bundle.
+SPARKLE_FW="${APP_BUNDLE}/Contents/Frameworks/Sparkle.framework"
+SPARKLE_VER="${SPARKLE_FW}/Versions/B"
+sign_nested() {
+    if [[ "$SIGN_IDENTITY" == "-" ]]; then
+        codesign --force --sign - --timestamp=none "$1"
+    else
+        codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp "$1"
+    fi
+}
+
+sign_nested "${SPARKLE_VER}/XPCServices/Installer.xpc"
+sign_nested "${SPARKLE_VER}/XPCServices/Downloader.xpc"
+sign_nested "${SPARKLE_VER}/Autoupdate"
+sign_nested "${SPARKLE_VER}/Updater.app"
+sign_nested "$SPARKLE_FW"
+sign_nested "${APP_BUNDLE}/Contents/Frameworks/CTranscribe.framework"
+
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
-    codesign --force --sign - --timestamp=none "${APP_BUNDLE}/Contents/Frameworks/CTranscribe.framework"
     codesign --force --sign - --timestamp=none "$APP_BUNDLE"
 else
-    codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
-        "${APP_BUNDLE}/Contents/Frameworks/CTranscribe.framework"
     codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
         --entitlements "$ENTITLEMENTS_PATH" "$APP_BUNDLE"
 fi
 
 echo "=== Built ${APP_BUNDLE} ==="
-du -sh "$APP_BUNDLE" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}" "${APP_BUNDLE}/Contents/Frameworks/CTranscribe.framework"
+du -sh "$APP_BUNDLE" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}" "${APP_BUNDLE}/Contents/Frameworks/CTranscribe.framework" "${APP_BUNDLE}/Contents/Frameworks/Sparkle.framework"

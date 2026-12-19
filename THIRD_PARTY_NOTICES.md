@@ -9,3 +9,5 @@
 - **anomalyco/transcribe.cpp** (MIT License) — https://github.com/anomalyco/transcribe.cpp
   - Local Metal-accelerated speech-to-text runtime (`Vendor/CTranscribe.xcframework`, built at commit `e5570b1e4584eacfb075d245366dc22a940e0f6e`).
   - Swift wrapper sources in `Sources/TranscribeCpp/`.
+- **Sparkle** (MIT License) — https://github.com/sparkle-project/Sparkle
+  - Automatic software update framework (`Sparkle.framework`, resolved via Swift Package Manager).

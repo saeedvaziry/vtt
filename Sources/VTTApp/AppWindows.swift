@@ -4,9 +4,9 @@ import VTTCore
 
 @MainActor
 enum AppWindows {
-    static func settings(controller: AppController, navigation: SettingsNavigation) -> NSWindow {
+    static func settings(controller: AppController, navigation: SettingsNavigation, updater: AppUpdater) -> NSWindow {
         let window = make("VTT Settings", resizable: true) {
-            SettingsView(controller: controller, navigation: navigation)
+            SettingsView(controller: controller, navigation: navigation, updater: updater)
         }
         window.toolbarStyle = .preference
         window.toolbar = navigation.toolbar
