@@ -18,15 +18,24 @@ private final class HUDPresentation {
 /// The visible glass resizes inside it, so changing phases never moves the bottom anchor.
 @MainActor
 final class HUDPanel: NSPanel {
+    private static let panelSize = NSSize(width: 360, height: 86)
+    private static let defaultCollectionBehavior: NSWindow.CollectionBehavior = [
+        .canJoinAllSpaces,
+        .fullScreenAuxiliary,
+        .stationary,
+        .ignoresCycle,
+    ]
+
+    private let controller: AppController
     private let presentation = HUDPresentation()
     private var dismissal: Task<Void, Never>?
 
     init(controller: AppController) {
-        let size = NSSize(width: 360, height: 86)
-        super.init(contentRect: NSRect(origin: .zero, size: size),
+        self.controller = controller
+        super.init(contentRect: NSRect(origin: .zero, size: Self.panelSize),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        level = .statusBar
+        collectionBehavior = Self.defaultCollectionBehavior
         backgroundColor = .clear
         isOpaque = false
         hasShadow = false
@@ -34,20 +43,37 @@ final class HUDPanel: NSPanel {
         ignoresMouseEvents = true
         isReleasedWhenClosed = false
         animationBehavior = .none
-        let host = NSHostingView(rootView: DictationHUD(controller: controller, presentation: presentation))
-        host.sizingOptions = []
-        contentView = host
-        setContentSize(size)
+        installHostingView()
     }
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
+    private func installHostingView() {
+        let host = NSHostingView(rootView: DictationHUD(controller: controller, presentation: presentation))
+        host.sizingOptions = []
+        contentView = host
+        setContentSize(Self.panelSize)
+    }
+
     func reposition() {
         let pointer = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+        let screen = NSScreen.screens.first { $0.frame.contains(pointer) }
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
         guard let bounds = screen?.visibleFrame else { return }
         setFrameOrigin(NSPoint(x: (bounds.midX - frame.width / 2).rounded(), y: bounds.minY + 10))
+    }
+
+    func restoreIfNeeded(rebuildHost: Bool = false) {
+        guard presentation.state != nil else { return }
+        collectionBehavior = Self.defaultCollectionBehavior
+        level = .statusBar
+        if rebuildHost || !isVisible {
+            installHostingView()
+        }
+        reposition()
+        orderFrontRegardless()
     }
 
     func present(_ phase: DictationPhase, showIdle: Bool) {
@@ -57,19 +83,29 @@ final class HUDPanel: NSPanel {
         case .error(let message): .error(message)
         case .transcribing, .done, .cancelled: nil
         }
-        guard presentation.state != next else { return }
+        let needsShow = next != nil && (!isVisible || !isOnActiveSpace)
+        guard presentation.state != next || needsShow else { return }
         dismissal?.cancel()
+        dismissal = nil
         if let next {
-            if !isVisible || presentation.state == nil || presentation.state == .idle {
+            let wasHidden = !isVisible
+            if wasHidden {
+                // Rebuild the SwiftUI glass host when reopening from hidden so a stale
+                // backdrop/render context after repeated orderOut cycles or wake never persists.
+                installHostingView()
+            }
+            if wasHidden || needsShow || presentation.state == nil || presentation.state == .idle {
                 reposition()
             }
-            if !isVisible { orderFrontRegardless() }
+            orderFrontRegardless()
             presentation.state = next
         } else {
             presentation.state = nil
             dismissal = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(320)) } catch { return }
-                self?.orderOut(nil)
+                do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                guard !Task.isCancelled, let self, self.presentation.state == nil else { return }
+                self.dismissal = nil
+                self.orderOut(nil)
             }
         }
     }

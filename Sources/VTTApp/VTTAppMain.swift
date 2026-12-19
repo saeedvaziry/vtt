@@ -16,6 +16,7 @@ final class VTTApp: NSObject, NSApplicationDelegate {
     private var lastStatus: MenuStatus?
     private var pasteTarget: NSRunningApplication?
     private var escapeMonitors: [Any] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
 
     static func main() {
         let app = NSApplication.shared
@@ -47,6 +48,7 @@ final class VTTApp: NSObject, NSApplicationDelegate {
         popover.contentViewController = host
         popover.contentSize = host.sizeThatFits(in: NSSize(width: 350, height: 600))
         observePresentation()
+        observeWorkspaceEvents()
 
         Task {
             // bootstrap starts its own asynchronous scan. Wait for a complete inventory
@@ -59,7 +61,18 @@ final class VTTApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
-        if hud.isVisible { hud.reposition() }
+        hud.restoreIfNeeded()
+    }
+
+    private func observeWorkspaceEvents() {
+        let center = NSWorkspace.shared.notificationCenter
+        let wake = center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.hud.restoreIfNeeded(rebuildHost: true) }
+        }
+        let space = center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.hud.restoreIfNeeded() }
+        }
+        workspaceObservers = [wake, space]
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
